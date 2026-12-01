@@ -1,4 +1,7 @@
 {
-  "date": "2026-11-30",
-  "counts": {}
+  "date": "2026-12-01",
+  "counts": {
+    "LEAPIND": 1,
+    "INDOMIM": 1
+  }
 }
