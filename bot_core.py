@@ -1,10 +1,11 @@
-import concurrent.futures
+ import concurrent.futures
 import html
 import io
 import json
 import os
 import pickle
 import random
+import re
 import subprocess
 import threading
 import time
@@ -25,23 +26,36 @@ except ImportError:
 
 # ==================== SHARED CONFIG ====================
 STARTING_CASH = 500000.0
-FIRST_BUY_RS = 60000.0
-ADDON_BUY_RS = 40000.0
-MAX_OPEN_STOCKS = 5
+FIRST_BUY_RS = 50000.0          # Default ticket (fits 10 slots); runner can use choose_position_budget()
+ADDON_BUY_RS = 50000.0
+MIN_BUY_RS = 25000.0            # Minimum sensible trade size
+MAX_OPEN_STOCKS = 10            # Max 10 slots (never forced to fill all 10)
 STOP_LOSS_PCT = 0.05
 IPO_MAX_HOLD_DAYS = 6
 COOLDOWN_DAYS = 12
 FEE_PCT = 0.0015
 MIN_LIVE_AUC = 0.52
 
+# Anti-day-high chase & smart-money discipline
+MAX_INTRADAY_CHASE_PCT = 4.5    # Block buys if stock is already up > +4.5% today
+MIN_INTRADAY_MOVE_PCT = 1.0     # Still require early upward strength
+MAX_TOP_TICK_POS = 0.85         # Block buying the top 15% of an already +3% intraday candle
+MIN_DELIVERY_PCT = 35.0         # Smart-money delivery threshold (when NSE reports > 0)
+
+# Fixed 60/40 profit-lock split rule (armed once stock touches +10%)
+SPLIT_TRIGGER_PCT = 10.0
+SPLIT_T1_SELL_FRAC = 0.60
+SPLIT_T1_LOCK_PCT = 8.0
+SPLIT_T2_LOCK_PCT = 6.5
+
 KNOWN_HOT_QIB_IPOS = {
     "BLSPOLY": "200.25x QIB",
     "SSRETAIL": "203.61x QIB",
 }
 
-# Add upcoming NSE weekday holidays here as announced
+# Verified NSE equity holidays
 NSE_HOLIDAYS = {
-    "2026-11-24",  # Guru Nanak Jayanti
+    "2026-11-24",  # Prakash Gurpurb Sri Guru Nanak Dev
     "2026-12-25",  # Christmas
     "2027-01-26",  # Republic Day
 }
@@ -69,8 +83,11 @@ PENDING_EXITS_FILE = os.path.join(DATA_DIR, "pending_exits.json")
 PENDING_CONFIRM_FILE = os.path.join(DATA_DIR, "pending_confirm.json")
 AUDIT_FILE = os.path.join(DATA_DIR, "holding_audit.json")
 META_FILE = os.path.join(DATA_DIR, "bot_meta.json")
+TG_OFFSET_FILE = os.path.join(DATA_DIR, "tg_offset.json")
+POS_STATE_FILE = os.path.join(DATA_DIR, "position_state.json")
 DASHBOARD_FILE = os.path.join(DOCS_DIR, "index.html")
 
+# Kept 100% identical to original schema so existing CSV data stays completely safe
 OPEN_COLS = [
     "Symbol", "Catalyst", "EntryDate", "EntryPrice", "Qty", "StopLoss",
     "Invested", "RealizedPnL", "BlueSkyAddOn", "BookedHalf", "ResultsDate",
@@ -164,7 +181,7 @@ def to_int(val, default: int = 0) -> int:
 def load_json(path: str, default):
     if os.path.exists(path):
         try:
-            with open(path, "r") as f:
+            with open(path, "r", encoding="utf-8") as f:
                 return json.load(f)
         except Exception:
             pass
@@ -172,11 +189,181 @@ def load_json(path: str, default):
 
 
 def save_json(path: str, obj):
-    with open(path, "w") as f:
+    with open(path, "w", encoding="utf-8") as f:
         json.dump(obj, f, indent=2)
 
 
-# ==================== TELEGRAM & GIT SYNC ====================
+# ==================== STRATEGY HELPERS (FOR RUNNER & TRAINER) ====================
+def choose_position_budget(
+    ai_prob: float,
+    total_equity: float,
+    free_cash: float,
+    open_count: int = 0,
+    is_preresults: bool = False,
+) -> dict:
+    """
+    Up to MAX_OPEN_STOCKS (10) slots, never forced to fill all 10.
+    No rigid single-stock rupee cap: bot chooses ~₹50k, ~₹1L, or more based on conviction & cash.
+    """
+    if open_count >= MAX_OPEN_STOCKS or free_cash < MIN_BUY_RS or total_equity <= 0:
+        return {"budget": 0.0, "tier": "SKIP", "alloc_pct": 0.0}
+
+    score = float(ai_prob) + (0.05 if is_preresults else 0.0)
+    if score >= 0.85:
+        alloc_pct, tier = 1.00, "MAX CONVICTION"
+    elif score >= 0.72:
+        alloc_pct, tier = 0.35, "VERY HIGH (~35%)"
+    elif score >= 0.60:
+        alloc_pct, tier = 0.20, "HIGH (~20% / ~₹1L)"
+    else:
+        alloc_pct, tier = 0.10, "STANDARD (~10% / ~₹50k)"
+
+    budget = min(total_equity * alloc_pct, free_cash)
+    if budget < MIN_BUY_RS:
+        return {"budget": 0.0, "tier": "LOW_CASH", "alloc_pct": 0.0}
+
+    return {"budget": round(budget, 2), "tier": tier, "alloc_pct": alloc_pct}
+
+
+def passes_entry_discipline(quote: dict, prev_close: float) -> tuple:
+    """Blocks day-high chasing (+4.5%+), stretched top-tick candles, and low-delivery churn."""
+    ltp = to_float(quote.get("ltp"))
+    open_p = to_float(quote.get("open"), ltp)
+    high_p = to_float(quote.get("high"), ltp)
+    low_p = to_float(quote.get("low"), ltp)
+    deliv_pct = to_float(quote.get("delivery_pct"), 0.0)
+
+    if prev_close <= 0 or ltp <= 0:
+        return False, "Invalid price"
+
+    move_pct = ((ltp - prev_close) / prev_close) * 100.0
+    from_open_pct = ((ltp - open_p) / open_p) * 100.0 if open_p > 0 else 0.0
+    day_range = max(high_p - low_p, 1e-6)
+    pos_in_range = (ltp - low_p) / day_range
+
+    if move_pct > MAX_INTRADAY_CHASE_PCT:
+        return False, f"Blocked chase: up {move_pct:+.1f}% (cap +{MAX_INTRADAY_CHASE_PCT}%)"
+    if move_pct < MIN_INTRADAY_MOVE_PCT:
+        return False, f"Weak move: {move_pct:+.1f}% (< +{MIN_INTRADAY_MOVE_PCT}%)"
+    if from_open_pct >= 3.0 and pos_in_range >= MAX_TOP_TICK_POS:
+        return False, f"Blocked top-tick: +{from_open_pct:.1f}% from open at {pos_in_range * 100:.0f}% of range"
+    if deliv_pct > 0 and deliv_pct < MIN_DELIVERY_PCT:
+        return False, f"Low delivery ({deliv_pct:.1f}% < {MIN_DELIVERY_PCT:.0f}%)"
+
+    return True, f"Clean entry ({move_pct:+.1f}%, deliv {deliv_pct:.0f}%)"
+
+
+def is_bse_migration(sym: str, list_date_str: str) -> bool:
+    """Returns True if an NSE 'recent listing' already traded on BSE >30 days earlier (e.g., FREDUN)."""
+    try:
+        list_dt = pd.to_datetime(list_date_str, errors="coerce")
+        if pd.isna(list_dt):
+            return False
+        hist = yf.Ticker(f"{sym}.BO").history(period="2y")
+        if hist is None or hist.empty:
+            return False
+        first_bse = pd.to_datetime(hist.index[0]).tz_localize(None).normalize()
+        return first_bse < (list_dt.tz_localize(None).normalize() - pd.Timedelta(days=30))
+    except Exception:
+        return False
+
+
+def evaluate_split_exit(
+    sym: str,
+    entry_price: float,
+    qty: int,
+    ltp: float,
+    entry_date: str = "",
+) -> dict:
+    """
+    Fixed 60/40 profit-lock rule stored safely in data/position_state.json:
+    - Once gain >= +10%, arm the split lock.
+    - If price pulls back to <= +8.0%, sell 60% of shares.
+    - If price pulls back to <= +6.5% (or gaps straight below +6.5%), sell remaining 100%.
+    Auto-resets if entry_date or entry_price changes on a future re-entry.
+    """
+    if entry_price <= 0 or qty <= 0 or ltp <= 0:
+        return {"action": "HOLD", "sell_qty": 0, "reason": ""}
+
+    gain_pct = ((ltp - entry_price) / entry_price) * 100.0
+    pstate = load_json(POS_STATE_FILE, {})
+    st = pstate.get(sym)
+
+    ep_round = round(float(entry_price), 2)
+    ed_str = str(entry_date).strip()
+
+    # Reset stale state automatically if this is a fresh entry in the same ticker
+    if (
+        not isinstance(st, dict)
+        or (ed_str and str(st.get("entry_date", "")).strip() != ed_str)
+        or abs(to_float(st.get("entry_price", 0.0)) - ep_round) > 0.01
+    ):
+        st = {
+            "entry_date": ed_str,
+            "entry_price": ep_round,
+            "peak_pct": 0.0,
+            "armed": False,
+            "t1_done": False,
+        }
+        pstate[sym] = st
+        save_json(POS_STATE_FILE, pstate)
+
+    changed = False
+    if gain_pct > to_float(st.get("peak_pct", 0.0)):
+        st["peak_pct"] = round(gain_pct, 2)
+        changed = True
+    if gain_pct >= SPLIT_TRIGGER_PCT and not st.get("armed", False):
+        st["armed"] = True
+        changed = True
+
+    if changed:
+        pstate[sym] = st
+        save_json(POS_STATE_FILE, pstate)
+
+    if not st.get("armed", False):
+        return {"action": "HOLD", "sell_qty": 0, "reason": ""}
+
+    # Gap-down or final tranche protection at <= +6.5%
+    if gain_pct <= SPLIT_T2_LOCK_PCT:
+        return {
+            "action": "SELL_ALL",
+            "sell_qty": qty,
+            "reason": f"60/40 Split Final Lock @ +{gain_pct:.1f}% (floor +{SPLIT_T2_LOCK_PCT}%)",
+        }
+
+    # First tranche lock: sell 60% at <= +8.0%
+    if not st.get("t1_done", False) and gain_pct <= SPLIT_T1_LOCK_PCT:
+        sell_qty = max(1, int(round(qty * SPLIT_T1_SELL_FRAC)))
+        action = "SELL_ALL" if sell_qty >= qty else "SELL_PARTIAL"
+        return {
+            "action": action,
+            "sell_qty": min(sell_qty, qty),
+            "reason": f"60/40 Split Tranche-1 (60%) @ +{gain_pct:.1f}% (lock +{SPLIT_T1_LOCK_PCT}%)",
+        }
+
+    return {"action": "HOLD", "sell_qty": 0, "reason": ""}
+
+
+def mark_split_t1_done(sym: str):
+    pstate = load_json(POS_STATE_FILE, {})
+    if sym in pstate:
+        pstate[sym]["t1_done"] = True
+        save_json(POS_STATE_FILE, pstate)
+
+
+def clear_position_state(sym: str):
+    pstate = load_json(POS_STATE_FILE, {})
+    if sym in pstate:
+        del pstate[sym]
+        save_json(POS_STATE_FILE, pstate)
+
+
+def should_promote_brain(old_auc: float, new_auc: float) -> bool:
+    """Prevents weekend self-trainer from overwriting a stronger Champion brain."""
+    return to_float(new_auc) >= MIN_LIVE_AUC and to_float(new_auc) > to_float(old_auc)
+
+
+# ==================== TELEGRAM (2-WAY REPLIES) & GIT SYNC ====================
 def send_telegram(message: str):
     """Sends alerts via Telegram using GitHub Secrets (silently skips if not set)."""
     token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
@@ -192,6 +379,115 @@ def send_telegram(message: str):
         )
     except Exception as e:
         print(f"[Telegram skipped: {e}]")
+
+
+def format_live_portfolio_text(live_prices: dict = None, nifty_str: str = "") -> str:
+    """Builds the live portfolio snapshot sent when you text 'hi' on Telegram."""
+    state, open_df, closed_df = load_wallet()
+    live_prices = dict(live_prices or {})
+    pstate = load_json(POS_STATE_FILE, {})
+
+    if not open_df.empty and not live_prices:
+        try:
+            nse = NSELiveClient()
+            for sym in open_df["Symbol"].astype(str).str.strip().tolist():
+                q = nse.get_live_quote(sym)
+                if q and q.get("ltp", 0) > 0:
+                    live_prices[sym] = q["ltp"]
+        except Exception:
+            pass
+
+    cash = to_float(state.get("cash"), STARTING_CASH)
+    start_cash = to_float(state.get("starting_cash"), STARTING_CASH)
+    open_val = 0.0
+    holding_lines = []
+
+    for _, pos in open_df.iterrows():
+        sym = str(pos["Symbol"]).strip()
+        ep = to_float(pos["EntryPrice"])
+        qty = to_int(pos["Qty"])
+        sl = to_float(pos["StopLoss"])
+        ltp = to_float(live_prices.get(sym), ep)
+        open_val += ltp * qty
+        upnl = (ltp - ep) * qty
+        upct = ((ltp - ep) / ep * 100.0) if ep > 0 else 0.0
+        tag = " [SPLIT ARMED]" if (pstate.get(sym) or {}).get("armed") else ""
+        holding_lines.append(
+            f"• {sym}{tag}: ₹{ltp:,.2f} ({upct:+.1f}% | ₹{upnl:+,.0f}) | SL ₹{sl:,.2f}"
+        )
+
+    total_eq = cash + open_val
+    net_pnl = total_eq - start_cash
+    net_pct = (net_pnl / start_cash) * 100.0 if start_cash > 0 else 0.0
+    ts = now_ist().strftime("%d %b %I:%M %p IST")
+
+    lines = [
+        f"AlgoBot Live Portfolio ({ts})",
+        f"Equity: ₹{total_eq:,.0f} | Net P&L: ₹{net_pnl:+,.0f} ({net_pct:+.2f}%)",
+        f"Invested: ₹{open_val:,.0f} ({len(open_df)}/{MAX_OPEN_STOCKS} slots) | Cash: ₹{cash:,.0f}",
+    ]
+    if nifty_str:
+        lines.append(nifty_str)
+    lines.append("")
+    if holding_lines:
+        lines.append("Open Positions:")
+        lines.extend(holding_lines)
+    else:
+        lines.append("100% Cash — Waiting for next high-conviction setup.")
+
+    lines.append(f"\nClosed Trades: {len(closed_df)}")
+    return "\n".join(lines)
+
+
+def poll_telegram_commands(live_prices: dict = None, nifty_str: str = ""):
+    """
+    Checks incoming Telegram messages from your chat_id.
+    Replies with live portfolio data when you text 'hi', 'hello', 'hey', 'status', 'pnl', or 'portfolio'.
+    """
+    token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+    chat_id = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+    if not token or not chat_id:
+        return
+
+    offset_state = load_json(TG_OFFSET_FILE, {"offset": 0})
+    offset = to_int(offset_state.get("offset", 0))
+    triggers = {"hi", "hello", "hey", "status", "pnl", "portfolio", "start"}
+
+    try:
+        url = f"https://api.telegram.org/bot{token}/getUpdates"
+        r = requests.get(url, params={"offset": offset, "limit": 20, "timeout": 0}, timeout=8)
+        if r.status_code != 200:
+            return
+        data = r.json()
+        if not data.get("ok"):
+            return
+
+        updates = data.get("result", [])
+        if not updates:
+            return
+
+        should_reply = False
+        max_uid = offset - 1
+
+        for upd in updates:
+            uid = to_int(upd.get("update_id", 0))
+            if uid > max_uid:
+                max_uid = uid
+            msg = upd.get("message") or upd.get("edited_message") or {}
+            sender_chat = str((msg.get("chat") or {}).get("id", "")).strip()
+            text = str(msg.get("text", "")).strip().lower()
+            words = set(re.findall(r"[a-z]+", text))
+            if sender_chat == chat_id and (words & triggers):
+                should_reply = True
+
+        new_offset = max_uid + 1
+        save_json(TG_OFFSET_FILE, {"offset": new_offset})
+        requests.get(url, params={"offset": new_offset, "limit": 1, "timeout": 0}, timeout=5)
+
+        if should_reply:
+            send_telegram(format_live_portfolio_text(live_prices=live_prices, nifty_str=nifty_str))
+    except Exception as e:
+        print(f"[Telegram poll skipped: {e}]")
 
 
 def git_sync(commit_msg: str):
@@ -347,6 +643,7 @@ class NSELiveClient:
         open_p = self._num(pinfo.get("open") or meta.get("open"), ltp)
         high_p = self._num(hl.get("max") or meta.get("dayHigh") or pinfo.get("high"), max(ltp, open_p))
         low_p = self._num(hl.get("min") or meta.get("dayLow") or pinfo.get("low"), min(ltp, open_p))
+        deliv_pct = self._num(sec_dp.get("deliveryToTradedQuantity"), 0.0)
 
         vol = self._num(
             tinfo.get("totalTradedVolume")
@@ -366,6 +663,7 @@ class NSELiveClient:
             "low": min(low_p, ltp) if low_p > 0 else ltp,
             "prev_close": prev_c,
             "volume": vol,
+            "delivery_pct": deliv_pct,
             "source": "NSE-LIVE",
         }
 
@@ -447,7 +745,8 @@ def compute_baseline_from_df(df: pd.DataFrame, cutoff_dt: pd.Timestamp):
         after_hours_fb = {
             "ltp": float(fb_row["Close"]), "open": float(fb_row["Open"]),
             "high": float(fb_row["High"]), "low": float(fb_row["Low"]),
-            "prev_close": prev_c, "volume": float(fb_row["Volume"]), "source": "YF-CLOSED",
+            "prev_close": prev_c, "volume": float(fb_row["Volume"]),
+            "delivery_pct": 0.0, "source": "YF-CLOSED",
         }
 
     return {
@@ -472,13 +771,15 @@ def fetch_recent_ipos(ref_dt: pd.Timestamp) -> dict:
         for _, m in recent.iterrows():
             sym = m["SYMBOL"]
             dl = int((ref_dt - m["LIST_DATE"]).days)
-            d30, d90 = 28 - dl, 88 - dl
+            # Shifted ~5 days earlier to account for SEBI allotment-date 30d/90d anchor unlocks
+            d30, d90 = 25 - dl, 85 - dl
             lock = (
-                f"BLOCK: 30d Unlock ({d30:+d}d)" if -3 <= d30 <= 5
-                else (f"BLOCK: 90d Unlock ({d90:+d}d)" if -3 <= d90 <= 7 else "Clear")
+                f"BLOCK: 30d Unlock ({d30:+d}d)" if -4 <= d30 <= 7
+                else (f"BLOCK: 90d Unlock ({d90:+d}d)" if -4 <= d90 <= 9 else "Clear")
             )
             ipos[sym] = {
                 "Catalyst": "Recent-IPO", "ResultsDate": "-",
+                "ListDate": str(m["LIST_DATE"].date()),
                 "ExitDate": str(add_trading_days(ref_dt, IPO_MAX_HOLD_DAYS).date()),
                 "AnchorLock": lock, "QIBTag": KNOWN_HOT_QIB_IPOS.get(sym, "-"),
             }
@@ -502,6 +803,10 @@ def load_wallet():
     for c in OPEN_COLS:
         if c not in open_df.columns:
             open_df[c] = num_defaults.get(c, bool_defaults.get(c, ""))
+        elif c in num_defaults:
+            open_df[c] = pd.to_numeric(open_df[c], errors="coerce").fillna(num_defaults[c])
+        elif c in bool_defaults:
+            open_df[c] = open_df[c].fillna(bool_defaults[c])
     for c in CLOSED_COLS:
         if c not in closed_df.columns:
             closed_df[c] = 0.0 if c == "NetPnL" else (False if c == "BlueSkyAddOn" else "")
@@ -525,13 +830,19 @@ def log_ai_memory_entry(sym: str, entry_date: str, feat_dict: dict):
     append_row(mdf, row, cols).to_csv(MEMORY_FILE, index=False)
 
 
-def stamp_ai_memory_result(sym: str, entry_date: str, net_pnl: float):
+def stamp_ai_memory_result(sym: str, entry_date: str, net_pnl: float, exit_reason: str = ""):
     if not os.path.exists(MEMORY_FILE):
         return
     mdf = pd.read_csv(MEMORY_FILE)
     mask = (mdf["Symbol"].astype(str) == str(sym)) & (mdf["EntryDate"].astype(str) == str(entry_date)) & (mdf["Label"] == -1)
     if mask.any():
-        mdf.loc[mask, "Label"] = 1 if net_pnl > 0 else 0
+        pnl = to_float(net_pnl)
+        # Drop fee-only breakeven exits so they don't poison AI failure labels
+        is_breakeven = ("breakeven" in str(exit_reason).lower()) or (-800.0 <= pnl <= 0.0)
+        if is_breakeven:
+            mdf = mdf[~mask]
+        else:
+            mdf.loc[mask, "Label"] = 1 if pnl > 0 else 0
         mdf.to_csv(MEMORY_FILE, index=False)
 
 
@@ -568,12 +879,21 @@ def inspect_company_stack(sym: str, use_cache: bool = True) -> dict:
                 r0, r1 = float(q_inc.loc[rev_row].iloc[0]), float(q_inc.loc[rev_row].iloc[1])
                 o0, o1 = float(q_inc.loc[op_row].iloc[0]), float(q_inc.loc[op_row].iloc[1])
                 if pd.notna(r0) and pd.notna(r1) and r0 > 0 and r1 > 0 and pd.notna(o0) and pd.notna(o1):
-                    m0, m1 = (o0 / r0) * 100, (o1 / r1) * 100
+                    m0, m1 = (o0 / r0) * 100.0, (o1 / r1) * 100.0
                     diff = m0 - m1
                     rel_drop = (diff / abs(m1)) if m1 != 0 else 0.0
-                    if diff >= 0.75:
+                    rev_chg_pct = ((r0 - r1) / r1) * 100.0
+                    if m0 <= 0:
+                        out["MarginTrend"] = f"Negative ({m0:.1f}%)"
+                        out["FundPass"] = False
+                        out["FundNote"] = f"Blocked: Negative operating margin ({m0:.1f}%)"
+                    elif rev_chg_pct <= -15.0:
+                        out["MarginTrend"] = f"Rev Drop ({rev_chg_pct:+.1f}%)"
+                        out["FundPass"] = False
+                        out["FundNote"] = f"Blocked: Sharp QoQ revenue drop ({rev_chg_pct:+.1f}%)"
+                    elif diff >= 0.75:
                         out["MarginTrend"] = f"Expanding ({diff:+.1f}%)"
-                    elif (m0 < 0 and m1 > 0) or (diff <= -2.0 and rel_drop <= -0.12):
+                    elif diff <= -2.0 and rel_drop <= -0.12:
                         out["MarginTrend"] = f"Shrinking ({diff:+.1f}%)"
                         out["FundPass"] = False
                         out["FundNote"] = f"Blocked: Margins shrinking ({m1:.1f}%->{m0:.1f}%)"
@@ -634,10 +954,16 @@ def fetch_quotes_batch(nse: NSELiveClient, sym_list: list, baselines: dict, allo
 
 # ==================== AUTO-GENERATED GITHUB PAGES WEB DASHBOARD ====================
 def build_dashboard(live_prices: dict = None, nifty_str: str = "Nifty 50 — Standby", status_mode: str = "Active"):
+    try:
+        poll_telegram_commands(live_prices=live_prices, nifty_str=nifty_str)
+    except Exception as e:
+        print(f"[Telegram check skipped: {e}]")
+
     state, open_df, closed_df = load_wallet()
     brain = load_brain() or {}
     audit_map = load_json(AUDIT_FILE, {})
     pending_exits = load_json(PENDING_EXITS_FILE, {})
+    pstate = load_json(POS_STATE_FILE, {})
     live_prices = live_prices or {}
 
     cash = to_float(state.get("cash"), STARTING_CASH)
@@ -660,12 +986,13 @@ def build_dashboard(live_prices: dict = None, nifty_str: str = "Nifty 50 — Sta
 
         aud = audit_map.get(sym, {})
         verdict = "EXIT QUEUED (9:15)" if sym in pending_exits else aud.get("verdict", "HOLD")
-        badge_cls = "bad" if "EXIT" in verdict else ("warn" if "TIGHTEN" in verdict else "ok")
+        badge_cls = "bad" if "EXIT" in verdict else ("warn" if "TIGHTEN" in verdict or "WATCH" in verdict else "ok")
         reason_tip = html.escape(str(aud.get("reason", pos.get("EntryReason", ""))))
+        split_tag = " &bull; 60/40 LOCK ARMED" if (pstate.get(sym) or {}).get("armed") else ""
 
         open_rows_html += f"""
         <tr>
-          <td><strong>{html.escape(sym)}</strong><div class="sub">{html.escape(str(pos['Catalyst']))}</div></td>
+          <td><strong>{html.escape(sym)}</strong><div class="sub">{html.escape(str(pos['Catalyst']))}{split_tag}</div></td>
           <td>{qty}</td>
           <td>₹{entry_p:,.2f}</td>
           <td><strong>₹{ltp:,.2f}</strong></td>
@@ -682,8 +1009,8 @@ def build_dashboard(live_prices: dict = None, nifty_str: str = "Nifty 50 — Sta
     net_pnl = total_eq - start_cash
     net_pct = (net_pnl / start_cash) * 100 if start_cash > 0 else 0.0
     pnl_cls = "pos" if net_pnl >= 0 else "neg"
+    slots_free = max(0, MAX_OPEN_STOCKS - len(open_df))
 
-    # Closed trades stats
     win_rate_str = "-"
     closed_rows_html = ""
     if not closed_df.empty:
@@ -703,7 +1030,6 @@ def build_dashboard(live_prices: dict = None, nifty_str: str = "Nifty 50 — Sta
     else:
         closed_rows_html = '<tr><td colspan="4" class="empty">No closed trades yet.</td></tr>'
 
-    # AI Evolution History
     evo_rows_html = ""
     if os.path.exists(EVOLUTION_LOG):
         edf = pd.read_csv(EVOLUTION_LOG).tail(8).iloc[::-1]
@@ -761,9 +1087,9 @@ tr:last-child td{{border-bottom:none;}}
   <div class="card"><div class="label">Total Equity</div><div class="val">₹{total_eq:,.0f}</div>
     <div class="sub {pnl_cls}">Net P&amp;L: ₹{net_pnl:+,.0f} ({net_pct:+.2f}%)</div></div>
   <div class="card"><div class="label">Invested Value</div><div class="val">₹{open_val:,.0f}</div>
-    <div class="sub">{len(open_df)}/{MAX_OPEN_STOCKS} Open Positions</div></div>
+    <div class="sub">{len(open_df)}/{MAX_OPEN_STOCKS} Open Slots</div></div>
   <div class="card"><div class="label">Available Cash</div><div class="val">₹{cash:,.0f}</div>
-    <div class="sub">{MAX_OPEN_STOCKS - len(open_df)} Slots Ready</div></div>
+    <div class="sub">{slots_free} Slots Ready</div></div>
   <div class="card"><div class="label">Champion AI Brain</div><div class="val">v{ai_ver} (AUC {ai_auc:.3f})</div>
     <div class="sub">{ai_state} &bull; Gate &ge; {ai_gate:.1f}% &bull; Win Rate: {win_rate_str}</div></div>
 </div>
