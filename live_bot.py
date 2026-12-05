@@ -1,5 +1,4 @@
-import argparse
-import os
+ import argparse
 import time
 import warnings
 
@@ -9,35 +8,43 @@ import yfinance as yf
 
 from bot_core import (
     ADDON_BUY_RS,
-    COOLDOWN_DAYS,
     CLOSED_COLS,
+    COOLDOWN_DAYS,
     FEE_PCT,
     FEATURES,
-    FIRST_BUY_RS,
     IPO_MAX_HOLD_DAYS,
     MAX_OPEN_STOCKS,
+    MIN_BUY_RS,
     NSELiveClient,
     OPEN_COLS,
     PENDING_CONFIRM_FILE,
     PENDING_EXITS_FILE,
     STOP_LOSS_PCT,
+    add_trading_days,
     append_row,
     build_dashboard,
+    choose_position_budget,
+    clear_position_state,
     compute_baseline_from_df,
     download_in_chunks,
+    evaluate_split_exit,
     extract_ohlcv,
     fetch_quotes_batch,
     fetch_recent_ipos,
     git_sync,
     inspect_company_stack,
+    is_bse_migration,
     is_market_open_now,
     is_trading_day,
     load_brain,
     load_json,
     load_wallet,
     log_ai_memory_entry,
+    mark_split_t1_done,
     market_day_progress,
     now_ist,
+    passes_entry_discipline,
+    poll_telegram_commands,
     save_json,
     save_wallet,
     scan_news,
@@ -78,6 +85,8 @@ def run_live_shift(shift: str = "auto", once: bool = False):
             run_holiday_routine(force_train=False)
         else:
             print(f"[Holiday/Weekend: {t_now.strftime('%Y-%m-%d')}] Shift 2 skipped (morning shift handled training & audit).")
+            poll_telegram_commands(nifty_str="NSE Closed — Holiday/Weekend")
+            git_sync(f"Weekend Telegram Sync ({t_now.strftime('%Y-%m-%d')})")
         return
 
     # Ensure a Champion Brain exists before live trading
@@ -91,7 +100,6 @@ def run_live_shift(shift: str = "auto", once: bool = False):
 
     ai_min_prob = float(brain.get("threshold", 0.45))
     ai_active = bool(brain.get("ai_active", False)) and (brain.get("calibrator") is None)
-    brain_auc = float(brain.get("auc", 0.0))
 
     # 2. PRE-OPEN AUTO-WAIT (8:30 AM -> 9:15:20 AM IST)
     if not once and is_trading_day(t_now):
@@ -143,6 +151,7 @@ def run_live_shift(shift: str = "auto", once: bool = False):
         if (b["prev_close"] >= 45.0 and b["med_turn_cr"] >= 5.0) or (sym in res_pool) or (sym in open_syms)
     }
     known_res_syms = set(res_pool.keys())
+    bse_mig_cache = {}
     pending_confirm = load_pending_confirm(str(session_dt.date()))
     last_live_prices = {}
     last_sync_time = time.time()
@@ -167,7 +176,6 @@ def run_live_shift(shift: str = "auto", once: bool = False):
             nifty_20 = float(np.mean(np.append(nifty_prev_closes, nifty_c)))
             nifty_ret5 = (nifty_c / nifty_5d_ago) - 1.0
             nifty_ok = nifty_c >= nifty_20
-            tranche1_rs = FIRST_BUY_RS if nifty_ok else (FIRST_BUY_RS * 0.5)
             latest_nifty_str = f"Nifty 50 [{nifty_src}]: {nifty_c:,.1f} vs 20-DMA {nifty_20:,.1f} ({'HEALTHY' if nifty_ok else 'WEAK'})"
 
             print(f"\n--- Cycle #{cycle} | {now_ist().strftime('%H:%M:%S IST')} | {latest_nifty_str} ---")
@@ -240,53 +248,74 @@ def run_live_shift(shift: str = "auto", once: bool = False):
                         "ExitDate": str(session_dt.date()), "ResultsDate": pos["ResultsDate"],
                         "BlueSkyAddOn": addon, "NetPnL": round(pnl, 0), "WhyItExited": reason,
                     }, CLOSED_COLS)
-                    stamp_ai_memory_result(sym, str(pos["EntryDate"]), pnl)
+                    stamp_ai_memory_result(sym, str(pos["EntryDate"]), pnl, reason)
+                    clear_position_state(sym)
                     pending_exits.pop(sym, None)
                     pending_exits_changed = True
                     action_log.append(f"🔴 SELL {sym} (AUDIT EXIT) | P&L: ₹{pnl:+,.0f} | {reason}")
                     continue
 
-                # D2. Stop-Loss Check
+                # D2. Hard Stop-Loss Check
                 sl_hit = (ltp <= sl) if bought_today else (low_p <= sl)
                 if sl_hit:
                     exit_p = ltp if bought_today else min(open_p, sl)
                     proceeds = qty * exit_p * (1 - FEE_PCT)
                     state["cash"] += proceeds
                     pnl = realized + (proceeds - invested)
-                    reason = f"Hit {'intraday' if bought_today else ('breakeven' if addon else '5% hard')} Stop-Loss @ ₹{exit_p:.1f}"
+                    reason = f"Hit {'intraday' if bought_today else ('trailed' if addon else '5% hard')} Stop-Loss @ ₹{exit_p:.1f}"
                     closed_df = append_row(closed_df, {
                         "Symbol": sym, "Catalyst": pos["Catalyst"], "EntryDate": pos["EntryDate"],
                         "ExitDate": str(session_dt.date()), "ResultsDate": pos["ResultsDate"],
                         "BlueSkyAddOn": addon, "NetPnL": round(pnl, 0), "WhyItExited": reason,
                     }, CLOSED_COLS)
-                    stamp_ai_memory_result(sym, str(pos["EntryDate"]), pnl)
+                    stamp_ai_memory_result(sym, str(pos["EntryDate"]), pnl, reason)
+                    clear_position_state(sym)
                     action_log.append(f"🛑 SELL {sym} (STOP-LOSS) | P&L: ₹{pnl:+,.0f} | {reason}")
                     continue
 
-                if not bought_today:
-                    if str(pos["LastUpdatedDate"]) != str(session_dt.date()):
-                        days_held += 1
+                if not bought_today and str(pos["LastUpdatedDate"]) != str(session_dt.date()):
+                    days_held += 1
 
-                    # D3. Partial Book 50% at +12%
-                    if not booked_half and high_p >= entry_p * 1.12 and qty >= 2:
-                        sq = qty // 2
-                        sell_p = entry_p * 1.12
-                        proc = sq * sell_p * (1 - FEE_PCT)
+                # D3. Fixed 60/40 Split Profit Lock (+10% arms -> 60% at +8.0%, 40% at +6.5%)
+                if not bought_today and entry_p > 0 and high_p >= entry_p * 1.10:
+                    evaluate_split_exit(sym, entry_p, qty, high_p)
+                split_res = evaluate_split_exit(sym, entry_p, qty, ltp)
+
+                if split_res["action"] == "SELL_ALL":
+                    proceeds = qty * ltp * (1 - FEE_PCT)
+                    state["cash"] += proceeds
+                    pnl = realized + (proceeds - invested)
+                    reason = split_res["reason"]
+                    closed_df = append_row(closed_df, {
+                        "Symbol": sym, "Catalyst": pos["Catalyst"], "EntryDate": pos["EntryDate"],
+                        "ExitDate": str(session_dt.date()), "ResultsDate": pos["ResultsDate"],
+                        "BlueSkyAddOn": addon, "NetPnL": round(pnl, 0), "WhyItExited": reason,
+                    }, CLOSED_COLS)
+                    stamp_ai_memory_result(sym, str(pos["EntryDate"]), pnl, reason)
+                    clear_position_state(sym)
+                    action_log.append(f"💰 SELL {sym} (60/40 FINAL LOCK) | P&L: ₹{pnl:+,.0f} | {reason}")
+                    continue
+
+                if split_res["action"] == "SELL_PARTIAL":
+                    sq = min(to_int(split_res["sell_qty"]), qty - 1)
+                    if sq >= 1:
+                        proc = sq * ltp * (1 - FEE_PCT)
                         cpart = invested * (sq / qty)
                         state["cash"] += proc
                         realized += (proc - cpart)
                         invested -= cpart
                         qty -= sq
                         booked_half = True
-                        sl = max(sl, entry_p * 1.03)
-                        action_log.append(f"💰 PARTIAL BOOK 50% {sym} @ ₹{sell_p:.1f} (+12% hit, SL trailed to +3%)")
+                        mark_split_t1_done(sym)
+                        action_log.append(f"💰 PARTIAL 60% {sym} ({sq} sh @ ₹{ltp:.1f}) | {split_res['reason']}")
 
-                    # D4. Open Blue Sky Add-On (+₹40k) for winners
+                if not bought_today:
+                    # D4. Open Blue Sky Add-On (only on >= +3% winners; SL trails to -2.5%, never exact breakeven)
                     b = history_cache.get(sym)
-                    if b and not addon and ltp > entry_p and session_dt < exit_dt and state["cash"] >= ADDON_BUY_RS:
+                    if b and not addon and ltp >= entry_p * 1.03 and session_dt < exit_dt and state["cash"] >= ADDON_BUY_RS:
                         trapped_pct = float(np.mean(b["prior_highs_252"] > ltp))
                         if ltp >= b["prev_high_252"] * 0.995 or trapped_pct <= 0.02:
-                            aq = int(ADDON_BUY_RS / ltp)
+                            aq = int((ADDON_BUY_RS / (1 + FEE_PCT)) / ltp)
                             cost = aq * ltp * (1 + FEE_PCT)
                             if aq >= 1 and cost <= state["cash"]:
                                 state["cash"] -= cost
@@ -295,34 +324,52 @@ def run_live_shift(shift: str = "auto", once: bool = False):
                                 qty = total_qty
                                 invested += cost
                                 addon = True
-                                sl = max(sl, entry_p)
+                                sl = max(sl, round(entry_p * 0.975, 2))
                                 action_log.append(f"🚀 ADD-ON {sym} (+{aq} sh @ ₹{ltp:.1f} | Open Blue Sky, SL ₹{sl:.1f})")
 
-                    # D5. Mandatory Exit (Pre-Results or Day-6 IPO cap)
+                    # D5. Mandatory Exit (Pre-Results ALWAYS exits before results; strong IPO winners extend +3d)
                     ready_to_exit = (not live_now) or ((now_ist().hour * 60 + now_ist().minute) >= (15 * 60 + 10))
                     if session_dt >= exit_dt and ready_to_exit:
-                        proceeds = qty * ltp * (1 - FEE_PCT)
-                        state["cash"] += proceeds
-                        pnl = realized + (proceeds - invested)
-                        reason = (
-                            f"Sold 1 trading day BEFORE {pos['ResultsDate']} results"
-                            if pos["Catalyst"] == "Pre-Results"
-                            else f"Day-{IPO_MAX_HOLD_DAYS} IPO time exit @ ₹{ltp:.1f}"
+                        gain_pct = ((ltp - entry_p) / entry_p * 100.0) if entry_p > 0 else 0.0
+                        lock_blocked = "BLOCK:" in str((radar_pool.get(sym) or {}).get("AnchorLock", ""))
+                        can_extend_ipo = (
+                            str(pos["Catalyst"]) != "Pre-Results"
+                            and gain_pct >= 6.0
+                            and nifty_ok
+                            and (not lock_blocked)
+                            and days_held < (IPO_MAX_HOLD_DAYS + 6)
                         )
-                        closed_df = append_row(closed_df, {
-                            "Symbol": sym, "Catalyst": pos["Catalyst"], "EntryDate": pos["EntryDate"],
-                            "ExitDate": str(session_dt.date()), "ResultsDate": pos["ResultsDate"],
-                            "BlueSkyAddOn": addon, "NetPnL": round(pnl, 0), "WhyItExited": reason,
-                        }, CLOSED_COLS)
-                        stamp_ai_memory_result(sym, str(pos["EntryDate"]), pnl)
-                        action_log.append(f"⏰ SELL {sym} (MANDATORY EXIT) | P&L: ₹{pnl:+,.0f} | {reason}")
-                        continue
+                        if can_extend_ipo:
+                            exit_dt = add_trading_days(session_dt, 3)
+                            sl = max(sl, round(ltp * 0.96, 2))
+                            action_log.append(
+                                f"📈 EXTEND {sym} (+3d to {exit_dt.date()} | +{gain_pct:.1f}%, SL ₹{sl:.1f})"
+                            )
+                        else:
+                            proceeds = qty * ltp * (1 - FEE_PCT)
+                            state["cash"] += proceeds
+                            pnl = realized + (proceeds - invested)
+                            reason = (
+                                f"Sold 1 trading day BEFORE {pos['ResultsDate']} results"
+                                if pos["Catalyst"] == "Pre-Results"
+                                else f"Day-{days_held} IPO time exit @ ₹{ltp:.1f}"
+                            )
+                            closed_df = append_row(closed_df, {
+                                "Symbol": sym, "Catalyst": pos["Catalyst"], "EntryDate": pos["EntryDate"],
+                                "ExitDate": str(session_dt.date()), "ResultsDate": pos["ResultsDate"],
+                                "BlueSkyAddOn": addon, "NetPnL": round(pnl, 0), "WhyItExited": reason,
+                            }, CLOSED_COLS)
+                            stamp_ai_memory_result(sym, str(pos["EntryDate"]), pnl, reason)
+                            clear_position_state(sym)
+                            action_log.append(f"⏰ SELL {sym} (MANDATORY EXIT) | P&L: ₹{pnl:+,.0f} | {reason}")
+                            continue
 
                 pdict = pos.to_dict()
                 pdict.update({
                     "EntryPrice": round(entry_p, 2), "Qty": qty, "StopLoss": round(sl, 2),
                     "Invested": round(invested, 2), "RealizedPnL": round(realized, 2),
                     "BlueSkyAddOn": addon, "BookedHalf": booked_half,
+                    "MandatoryExitDate": str(exit_dt.date()),
                     "DaysHeld": days_held, "LastUpdatedDate": str(session_dt.date()),
                 })
                 updated_rows.append(pdict)
@@ -340,7 +387,7 @@ def run_live_shift(shift: str = "auto", once: bool = False):
                     if pd.notna(exd) and trading_days_between(exd, session_dt) < COOLDOWN_DAYS:
                         cooldown_syms.add(str(cr["Symbol"]).strip())
 
-            # E. Scan New Breakouts & Score with Champion AI
+            # E. Scan New Breakouts (Anti-Day-High Discipline + Champion AI)
             eligible = []
             for sym in liquid_syms:
                 meta = radar_pool.get(sym)
@@ -359,7 +406,8 @@ def run_live_shift(shift: str = "auto", once: bool = False):
                 pace_vol_x = min(raw_vol_x / day_prog, 15.0)
                 vol_ok = (pace_vol_x >= 1.5) and (raw_vol_x >= (0.45 if live_now and day_prog < 0.85 else 1.5))
 
-                is_breakout = (0.025 <= move_1d <= 0.085) and vol_ok and (b["ret_10d"] <= 0.25)
+                disc_ok, disc_note = passes_entry_discipline(q, prev_c)
+                is_breakout = disc_ok and (move_1d >= 0.015) and vol_ok and (b["ret_10d"] <= 0.25)
                 if not is_breakout:
                     pending_confirm.pop(sym, None)
                     continue
@@ -387,8 +435,9 @@ def run_live_shift(shift: str = "auto", once: bool = False):
 
                 eligible.append({
                     "Symbol": sym, "Catalyst": meta["Catalyst"], "Feed": q["source"],
-                    "Price": round(ltp, 1), "1D%": round(move_1d * 100, 1), "VolPace": round(pace_vol_x, 2),
+                    "Price": round(ltp, 2), "1D%": round(move_1d * 100, 1), "VolPace": round(pace_vol_x, 2),
                     "AI_Odds": ai_prob, "ResultsDate": meta["ResultsDate"], "ExitDate": meta["ExitDate"],
+                    "ListDate": meta.get("ListDate", ""), "EntryNote": disc_note,
                     "IsHotQIB": meta["QIBTag"] != "-", "Features": feat,
                 })
 
@@ -401,6 +450,14 @@ def run_live_shift(shift: str = "auto", once: bool = False):
                 if len(open_df) >= MAX_OPEN_STOCKS:
                     break
                 sym = c["Symbol"]
+
+                # Block fake "Recent-IPO" BSE-to-NSE migrations (e.g., FREDUN)
+                if c["Catalyst"] == "Recent-IPO" and c["ListDate"]:
+                    if sym not in bse_mig_cache:
+                        bse_mig_cache[sym] = is_bse_migration(sym, c["ListDate"])
+                    if bse_mig_cache[sym]:
+                        continue
+
                 fund = inspect_company_stack(sym)
                 news = scan_news(sym)
                 if not fund["FundPass"] or not news["NewsPass"]:
@@ -413,13 +470,28 @@ def run_live_shift(shift: str = "auto", once: bool = False):
                         print(f"    [Confirming 1/2] {sym} @ ₹{c['Price']} (+{c['1D%']}%, AI {c['AI_Odds']*100:.1f}%)")
                         continue
 
+                current_equity = to_float(state["cash"]) + open_val
+                sizing = choose_position_budget(
+                    ai_prob=c["AI_Odds"],
+                    total_equity=current_equity,
+                    free_cash=to_float(state["cash"]),
+                    open_count=len(open_df),
+                    is_preresults=(c["Catalyst"] == "Pre-Results"),
+                )
+                alloc_rs = sizing["budget"] if nifty_ok else (sizing["budget"] * 0.5)
+                if alloc_rs < MIN_BUY_RS:
+                    continue
+
                 price = c["Price"]
-                qty = int(tranche1_rs / price)
+                qty = int((alloc_rs / (1 + FEE_PCT)) / price)
                 cost = qty * price * (1 + FEE_PCT)
                 if qty >= 1 and cost <= state["cash"]:
                     state["cash"] -= cost
                     sl_p = round(price * (1 - STOP_LOSS_PCT), 2)
-                    reason = f"{c['Catalyst']} | AI {c['AI_Odds']*100:.1f}% | +{c['1D%']}% on {c['VolPace']}x vol | {fund['MarginTrend']}"
+                    reason = (
+                        f"{c['Catalyst']} | {sizing['tier']} | AI {c['AI_Odds']*100:.1f}% | "
+                        f"{c['EntryNote']} on {c['VolPace']}x vol | {fund['MarginTrend']}"
+                    )
                     open_df = append_row(open_df, {
                         "Symbol": sym, "Catalyst": c["Catalyst"], "EntryDate": str(session_dt.date()),
                         "EntryPrice": price, "Qty": qty, "StopLoss": sl_p, "Invested": round(cost, 2),
@@ -433,7 +505,8 @@ def run_live_shift(shift: str = "auto", once: bool = False):
                     last_live_prices[sym] = price
                     open_val += price * qty
                     action_log.append(
-                        f"🟢 BUY {sym}: {qty} sh @ ₹{price} | SL ₹{sl_p} | Exit {c['ExitDate']} | AI {c['AI_Odds']*100:.1f}%"
+                        f"🟢 BUY {sym}: {qty} sh @ ₹{price} (~₹{cost:,.0f}, {sizing['tier']}) | "
+                        f"SL ₹{sl_p} | Exit {c['ExitDate']} | AI {c['AI_Odds']*100:.1f}%"
                     )
 
             save_wallet(state, open_df, closed_df)
@@ -443,7 +516,7 @@ def run_live_shift(shift: str = "auto", once: bool = False):
             net_pnl = total_eq - state["starting_cash"]
             print(f"  Wallet: ₹{total_eq:,.0f} (P&L ₹{net_pnl:+,.0f}) | Open: {len(open_df)}/{MAX_OPEN_STOCKS} | Quotes: {len(quotes)}/{len(poll_syms)}")
 
-            # Push dashboard & alert immediately on any trade, or refresh web dashboard every 30 mins
+            # Reply to Telegram 'hi' every 3-minute cycle during live trading
             if action_log:
                 build_dashboard(live_prices=last_live_prices, nifty_str=latest_nifty_str, status_mode="Live Trading Active")
                 send_telegram("⚡ AlgoBot Trade Alert:\n" + "\n".join(action_log) + f"\n\nTotal Equity: ₹{total_eq:,.0f} ({net_pnl:+,.0f})")
@@ -453,6 +526,8 @@ def run_live_shift(shift: str = "auto", once: bool = False):
                 build_dashboard(live_prices=last_live_prices, nifty_str=latest_nifty_str, status_mode="Live Monitoring")
                 git_sync(f"Live Portfolio Refresh ({now_ist().strftime('%H:%M IST')})")
                 last_sync_time = time.time()
+            else:
+                poll_telegram_commands(live_prices=last_live_prices, nifty_str=latest_nifty_str)
 
         except Exception as exc:
             print(f"[Cycle #{cycle} recovered from error: {exc}]")
