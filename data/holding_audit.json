@@ -1,17 +1,17 @@
 {
   "LASERPOWER": {
-    "verdict": "TIGHTEN SL",
-    "reason": "Momentum/AI soft (AI 34.3% if scored, Nifty OK) \u2014 SL raised \u20b9180.6->\u20b9189.2",
+    "verdict": "WATCH CLOSELY",
+    "reason": "Soft score (34.3% if scored); keeping SL \u20b9189.2",
     "audited_on": "2026-12-05"
   },
   "LEAPIND": {
-    "verdict": "TIGHTEN SL",
-    "reason": "Momentum/AI soft (AI 31.0% if scored, Nifty OK) \u2014 SL raised \u20b9127.2->\u20b9142.1",
+    "verdict": "WATCH CLOSELY",
+    "reason": "Soft score (31.0% if scored); keeping SL \u20b9142.1",
     "audited_on": "2026-12-05"
   },
   "GLASSWALL": {
-    "verdict": "TIGHTEN SL",
-    "reason": "Momentum/AI soft (AI 34.6% if scored, Nifty OK) \u2014 SL raised \u20b9252.8->\u20b9253.5",
+    "verdict": "WATCH CLOSELY",
+    "reason": "Soft score (34.6% if scored); keeping SL \u20b9253.5",
     "audited_on": "2026-12-05"
   },
   "AONESTEELS": {
