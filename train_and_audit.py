@@ -39,9 +39,9 @@ from bot_core import (
     scan_news,
     score_with_brain,
     send_telegram,
+    should_promote_brain,
     to_float,
     to_int,
-    trading_days_between,
 )
 
 if HAS_CFFI:
@@ -168,8 +168,9 @@ def build_features_df(df: pd.DataFrame, nifty: pd.DataFrame, sym_events: list) -
     d["is_preresults"] = pre_flag
 
     med_turn_cr = (d["Close"] * d["Volume"]).rolling(10, min_periods=5).median().shift(1) / 1e7
+    # Aligned with anti-day-high entry discipline (+1.5% to +5.0%, not +8.5% chases)
     d["is_candidate"] = (
-        d["today_move_pct"].between(0.025, 0.085)
+        d["today_move_pct"].between(0.015, 0.050)
         & (d["vol_surge_med"] >= 1.5)
         & (d["Close"] >= 50)
         & (med_turn_cr >= 5.0)
@@ -249,17 +250,23 @@ def run_self_training(nifty: pd.DataFrame, force: bool = False) -> str:
     exam_model.fit(train_df[FEATURES], train_df["label"], sample_weight=train_df["weight"])
     chal_probs = exam_model.predict_proba(exam_df[FEATURES])[:, 1]
     chal_auc = float(roc_auc_score(exam_df["label"], chal_probs)) if exam_df["label"].nunique() == 2 else 0.50
-    smart_threshold = round(float(np.quantile(chal_probs, 0.55)), 3)
+    # Floor threshold at 0.45 so the AI gate never loosens to 38%
+    smart_threshold = round(max(0.45, float(np.quantile(chal_probs, 0.55))), 3)
     ai_passed = chal_auc >= MIN_LIVE_AUC
 
     old_brain = load_brain()
     old_auc, old_ver, promoted = None, 0, False
     if old_brain:
         old_ver = int(old_brain.get("version", 1))
-        valid_old = old_brain.get("features") == FEATURES and old_brain.get("calibrator") is None and old_brain.get("ai_active", False)
+        valid_old = (
+            old_brain.get("features") == FEATURES
+            and old_brain.get("calibrator") is None
+            and old_brain.get("ai_active", False)
+        )
         if valid_old:
             old_auc = float(old_brain.get("auc", 0.50))
-            if ai_passed and (chal_auc >= old_auc + 0.002 or len(live_df) > int(old_brain.get("live_trades_learned", 0))):
+            # Strict gate: NEVER downgrade Champion AUC just because new live trades closed
+            if should_promote_brain(old_auc + 0.002, chal_auc):
                 promoted = True
         else:
             promoted = True
@@ -370,10 +377,11 @@ def audit_open_positions(nifty: pd.DataFrame) -> tuple[list, dict]:
                 if all(np.isfinite(float(feat[k])) for k in FEATURES):
                     ai_score = score_with_brain(brain, feat)
 
+        ai_txt = f"{ai_score * 100:.1f}%" if ai_score is not None else "N/A"
         verdict = "HOLD"
         reason = f"Thesis intact | P&L {pnl_pct:+.1f}% | Margins: {fund['MarginTrend']}"
         if ai_score is not None:
-            reason += f" | AI {ai_score*100:.1f}%"
+            reason += f" | AI {ai_txt}"
 
         # Strict Decision Ladder: Only force-exit on genuine thesis breaks; tighten SL on mild weakness
         if not news["NewsPass"]:
@@ -397,10 +405,10 @@ def audit_open_positions(nifty: pd.DataFrame) -> tuple[list, dict]:
             if new_sl > sl and new_sl < ltp:
                 pdict["StopLoss"] = new_sl
                 verdict = "TIGHTEN SL"
-                reason = f"Momentum/AI soft (AI {ai_score*100:.1f}% if scored, Nifty {'OK' if nifty_ok else 'WEAK'}) — SL raised ₹{sl:.1f}->₹{new_sl:.1f}"
+                reason = f"Momentum/AI soft (AI {ai_txt}, Nifty {'OK' if nifty_ok else 'WEAK'}) — SL raised ₹{sl:.1f}->₹{new_sl:.1f}"
             else:
                 verdict = "WATCH CLOSELY"
-                reason = f"Soft score ({ai_score*100:.1f}% if scored); keeping SL ₹{sl:.1f}"
+                reason = f"Soft score (AI {ai_txt}); keeping SL ₹{sl:.1f}"
 
         audit_map[sym] = {"verdict": verdict, "reason": reason, "audited_on": str(now_ist().date())}
         updated_rows.append(pdict)
