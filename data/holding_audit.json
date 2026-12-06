@@ -1,27 +1,27 @@
 {
   "LASERPOWER": {
     "verdict": "WATCH CLOSELY",
-    "reason": "Soft score (34.3% if scored); keeping SL \u20b9189.2",
-    "audited_on": "2026-12-05"
+    "reason": "Soft score (AI 34.3%); keeping SL \u20b9189.2",
+    "audited_on": "2026-12-06"
   },
   "LEAPIND": {
     "verdict": "WATCH CLOSELY",
-    "reason": "Soft score (31.0% if scored); keeping SL \u20b9142.1",
-    "audited_on": "2026-12-05"
+    "reason": "Soft score (AI 31.0%); keeping SL \u20b9142.1",
+    "audited_on": "2026-12-06"
   },
   "GLASSWALL": {
     "verdict": "QUEUE 9:15 AM EXIT",
     "reason": "IPO lock-in collision: BLOCK: 90d Unlock (+6d)",
-    "audited_on": "2026-12-05"
+    "audited_on": "2026-12-06"
   },
   "AONESTEELS": {
     "verdict": "HOLD",
-    "reason": "Thesis intact | P&L -0.6% | Margins: Steady (-1.7%)",
-    "audited_on": "2026-12-05"
+    "reason": "Thesis intact | P&L -0.6% | Margins: Steady (-1.7%) | AI 35.4%",
+    "audited_on": "2026-12-06"
   },
   "VARMORA": {
     "verdict": "HOLD",
     "reason": "Thesis intact | P&L +0.0% | Margins: Expanding (+8.1%) | AI 41.0%",
-    "audited_on": "2026-12-05"
+    "audited_on": "2026-12-06"
   }
 }
