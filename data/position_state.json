@@ -2,14 +2,14 @@
   "LASERPOWER": {
     "entry_date": "",
     "entry_price": 190.1,
-    "peak_pct": 3.5,
+    "peak_pct": 3.62,
     "armed": false,
     "t1_done": false
   },
   "LEAPIND": {
     "entry_date": "",
     "entry_price": 133.9,
-    "peak_pct": 10.31,
+    "peak_pct": 12.32,
     "armed": true,
     "t1_done": false
   },
@@ -24,6 +24,13 @@
     "entry_date": "",
     "entry_price": 132.5,
     "peak_pct": 0.0,
+    "armed": false,
+    "t1_done": false
+  },
+  "BCSSL": {
+    "entry_date": "",
+    "entry_price": 84.74,
+    "peak_pct": 2.42,
     "armed": false,
     "t1_done": false
   }
