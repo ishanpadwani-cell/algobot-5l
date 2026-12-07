@@ -2,7 +2,7 @@
   "LASERPOWER": {
     "entry_date": "",
     "entry_price": 190.1,
-    "peak_pct": 3.0,
+    "peak_pct": 3.5,
     "armed": false,
     "t1_done": false
   },
@@ -16,7 +16,7 @@
   "AONESTEELS": {
     "entry_date": "",
     "entry_price": 534.0,
-    "peak_pct": 0.13,
+    "peak_pct": 3.27,
     "armed": false,
     "t1_done": false
   },
