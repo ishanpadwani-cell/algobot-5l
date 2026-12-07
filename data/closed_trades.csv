@@ -7,3 +7,4 @@ XTRANET,Recent-IPO,2026-11-20,2026-12-01,-,False,-2659.0,Hit 5% hard Stop-Loss @
 TECHNOCRAF,Recent-IPO,2026-11-23,2026-12-02,-,False,4257.0,Day-6 IPO time exit @ ₹551.7
 FREDUN,Recent-IPO,2026-11-26,2026-12-03,-,True,-324.0,Hit breakeven Stop-Loss @ ₹1744.0
 SHIPROCKET,Recent-IPO,2026-11-26,2026-12-04,-,False,6120.0,Day-6 IPO time exit @ ₹119.3
+GLASSWALL,Recent-IPO,2026-12-02,2026-12-07,-,False,-1662.0,Holiday Audit Exit @ ₹259.5 (IPO lock-in collision: BLOCK: 90d Unlock (+6d))
