@@ -9,14 +9,14 @@
   "LEAPIND": {
     "entry_date": "",
     "entry_price": 133.9,
-    "peak_pct": 9.75,
-    "armed": false,
+    "peak_pct": 10.31,
+    "armed": true,
     "t1_done": false
   },
   "AONESTEELS": {
     "entry_date": "",
-    "entry_price": 534.0,
-    "peak_pct": 3.27,
+    "entry_price": 541.77,
+    "peak_pct": 4.06,
     "armed": false,
     "t1_done": false
   },
