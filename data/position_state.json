@@ -33,5 +33,12 @@
     "peak_pct": 0.27,
     "armed": false,
     "t1_done": false
+  },
+  "LALITHAA": {
+    "entry_date": "",
+    "entry_price": 320.95,
+    "peak_pct": 0.0,
+    "armed": false,
+    "t1_done": false
   }
 }
