@@ -47,5 +47,12 @@
     "peak_pct": 0.0,
     "armed": false,
     "t1_done": false
+  },
+  "PARASHLTH": {
+    "entry_date": "",
+    "entry_price": 911.85,
+    "peak_pct": 0.0,
+    "armed": false,
+    "t1_done": false
   }
 }
