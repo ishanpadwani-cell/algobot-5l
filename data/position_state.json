@@ -9,7 +9,7 @@
   "AONESTEELS": {
     "entry_date": "",
     "entry_price": 541.77,
-    "peak_pct": 4.06,
+    "peak_pct": 4.29,
     "armed": false,
     "t1_done": false
   },
@@ -30,7 +30,7 @@
   "HDFIRE": {
     "entry_date": "",
     "entry_price": 319.05,
-    "peak_pct": 2.51,
+    "peak_pct": 2.74,
     "armed": false,
     "t1_done": false
   },
@@ -44,7 +44,7 @@
   "TEMPSENS": {
     "entry_date": "",
     "entry_price": 537.35,
-    "peak_pct": 0.78,
+    "peak_pct": 3.47,
     "armed": false,
     "t1_done": false
   },
