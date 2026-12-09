@@ -1,5 +1,5 @@
 Symbol,Catalyst,EntryDate,EntryPrice,Qty,StopLoss,Invested,RealizedPnL,BlueSkyAddOn,BookedHalf,ResultsDate,MandatoryExitDate,DaysHeld,LastUpdatedDate,EntryReason
-LEAPIND,Recent-IPO,2026-12-01,133.9,448,142.06,60077.18,0.0,False,False,-,2026-12-09,6,2026-12-09,Recent-IPO | AI 42.0% | +3.2% on 1.96x vol | Steady (-1.0%)
+LEAPIND,Recent-IPO,2026-12-01,133.9,448,143.09,60077.18,0.0,False,False,-,2026-12-14,6,2026-12-09,Recent-IPO | AI 42.0% | +3.2% on 1.96x vol | Steady (-1.0%)
 AONESTEELS,Recent-IPO,2026-12-03,541.77,202,528.23,109602.66,0.0,True,False,-,2026-12-11,4,2026-12-09,Recent-IPO | AI 42.3% | +3.0% on 15.0x vol | Steady (-1.7%)
 VARMORA,Recent-IPO,2026-12-04,132.5,452,125.88,59979.84,0.0,False,False,-,2026-12-14,3,2026-12-09,Recent-IPO | AI 41.8% | +4.0% on 2.16x vol | Expanding (+8.1%)
 BCSSL,Recent-IPO,2026-12-07,84.74,597,80.5,50665.66,0.0,False,False,-,2026-12-15,2,2026-12-09,"Recent-IPO | STANDARD (~10% / ~₹50k) | AI 41.1% | Clean entry (+3.4%, deliv 0%) on 3.4x vol | N/A"
