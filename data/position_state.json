@@ -4,7 +4,7 @@
     "entry_price": 133.9,
     "peak_pct": 15.75,
     "armed": true,
-    "t1_done": false
+    "t1_done": true
   },
   "AONESTEELS": {
     "entry_date": "",
@@ -20,13 +20,6 @@
     "armed": false,
     "t1_done": false
   },
-  "BCSSL": {
-    "entry_date": "",
-    "entry_price": 84.74,
-    "peak_pct": 3.0,
-    "armed": false,
-    "t1_done": false
-  },
   "HDFIRE": {
     "entry_date": "",
     "entry_price": 319.05,
@@ -34,24 +27,17 @@
     "armed": false,
     "t1_done": false
   },
-  "LALITHAA": {
-    "entry_date": "",
-    "entry_price": 320.95,
-    "peak_pct": 0.33,
-    "armed": false,
-    "t1_done": false
-  },
   "TEMPSENS": {
     "entry_date": "",
     "entry_price": 537.35,
-    "peak_pct": 3.47,
+    "peak_pct": 6.62,
     "armed": false,
     "t1_done": false
   },
   "PARASHLTH": {
     "entry_date": "",
     "entry_price": 911.85,
-    "peak_pct": 0.0,
+    "peak_pct": 1.86,
     "armed": false,
     "t1_done": false
   }
