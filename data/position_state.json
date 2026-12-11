@@ -30,7 +30,7 @@
   "TEMPSENS": {
     "entry_date": "",
     "entry_price": 537.35,
-    "peak_pct": 6.73,
+    "peak_pct": 7.73,
     "armed": false,
     "t1_done": false
   },
@@ -38,6 +38,13 @@
     "entry_date": "",
     "entry_price": 911.85,
     "peak_pct": 1.86,
+    "armed": false,
+    "t1_done": false
+  },
+  "ZETWERK": {
+    "entry_date": "",
+    "entry_price": 202.8,
+    "peak_pct": 2.95,
     "armed": false,
     "t1_done": false
   }
