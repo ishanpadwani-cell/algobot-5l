@@ -1,27 +1,32 @@
 {
-  "LASERPOWER": {
-    "verdict": "WATCH CLOSELY",
-    "reason": "Soft score (AI 34.3%); keeping SL \u20b9189.2",
-    "audited_on": "2026-12-06"
-  },
   "LEAPIND": {
-    "verdict": "WATCH CLOSELY",
-    "reason": "Soft score (AI 31.0%); keeping SL \u20b9142.1",
-    "audited_on": "2026-12-06"
-  },
-  "GLASSWALL": {
-    "verdict": "QUEUE 9:15 AM EXIT",
-    "reason": "IPO lock-in collision: BLOCK: 90d Unlock (+6d)",
-    "audited_on": "2026-12-06"
-  },
-  "AONESTEELS": {
-    "verdict": "HOLD",
-    "reason": "Thesis intact | P&L -0.6% | Margins: Steady (-1.7%) | AI 35.4%",
-    "audited_on": "2026-12-06"
+    "verdict": "TIGHTEN SL",
+    "reason": "Momentum/AI soft (AI 32.7%, Nifty OK) \u2014 SL raised \u20b9143.1->\u20b9144.3",
+    "audited_on": "2026-12-12"
   },
   "VARMORA": {
     "verdict": "HOLD",
-    "reason": "Thesis intact | P&L +0.0% | Margins: Expanding (+8.1%) | AI 41.0%",
-    "audited_on": "2026-12-06"
+    "reason": "Thesis intact | P&L -0.3% | Margins: Expanding (+8.1%) | AI 35.2%",
+    "audited_on": "2026-12-12"
+  },
+  "HDFIRE": {
+    "verdict": "HOLD",
+    "reason": "Thesis intact | P&L +0.8% | Margins: Expanding (+2.1%) | AI 39.9%",
+    "audited_on": "2026-12-12"
+  },
+  "TEMPSENS": {
+    "verdict": "TIGHTEN SL",
+    "reason": "Momentum/AI soft (AI 29.0%, Nifty OK) \u2014 SL raised \u20b9510.5->\u20b9543.1",
+    "audited_on": "2026-12-12"
+  },
+  "PARASHLTH": {
+    "verdict": "HOLD",
+    "reason": "Thesis intact | P&L +0.5% | Margins: Expanding (+0.8%) | AI 41.2%",
+    "audited_on": "2026-12-12"
+  },
+  "HEGRAPHITE": {
+    "verdict": "HOLD",
+    "reason": "Thesis intact | P&L +0.7% | Margins: N/A | AI 45.4%",
+    "audited_on": "2026-12-12"
   }
 }
