@@ -6,13 +6,6 @@
     "armed": true,
     "t1_done": true
   },
-  "AONESTEELS": {
-    "entry_date": "",
-    "entry_price": 541.77,
-    "peak_pct": 4.29,
-    "armed": false,
-    "t1_done": false
-  },
   "VARMORA": {
     "entry_date": "",
     "entry_price": 132.5,
@@ -38,6 +31,13 @@
     "entry_date": "",
     "entry_price": 928.66,
     "peak_pct": 4.26,
+    "armed": false,
+    "t1_done": false
+  },
+  "HEGRAPHITE": {
+    "entry_date": "",
+    "entry_price": 601.0,
+    "peak_pct": 0.9,
     "armed": false,
     "t1_done": false
   }
