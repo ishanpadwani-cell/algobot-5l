@@ -1,32 +1,32 @@
 {
   "LEAPIND": {
     "verdict": "WATCH CLOSELY",
-    "reason": "Soft score (AI 31.3%); keeping SL \u20b9144.3",
+    "reason": "Soft score (AI 31.1%); keeping SL \u20b9144.3",
     "audited_on": "2026-12-12"
   },
   "VARMORA": {
-    "verdict": "TIGHTEN SL",
-    "reason": "Momentum/AI soft (AI 30.7%, Nifty OK) \u2014 SL raised \u20b9125.9->\u20b9128.8",
+    "verdict": "WATCH CLOSELY",
+    "reason": "Soft score (AI 26.8%); keeping SL \u20b9128.8",
     "audited_on": "2026-12-12"
   },
   "HDFIRE": {
-    "verdict": "TIGHTEN SL",
-    "reason": "Momentum/AI soft (AI 34.3%, Nifty OK) \u2014 SL raised \u20b9303.1->\u20b9313.5",
+    "verdict": "WATCH CLOSELY",
+    "reason": "Soft score (AI 34.3%); keeping SL \u20b9313.5",
     "audited_on": "2026-12-12"
   },
   "TEMPSENS": {
     "verdict": "WATCH CLOSELY",
-    "reason": "Soft score (AI 33.6%); keeping SL \u20b9543.1",
+    "reason": "Soft score (AI 32.3%); keeping SL \u20b9543.1",
     "audited_on": "2026-12-12"
   },
   "PARASHLTH": {
-    "verdict": "HOLD",
-    "reason": "Thesis intact | P&L +0.5% | Margins: Expanding (+0.8%) | AI 37.3%",
+    "verdict": "TIGHTEN SL",
+    "reason": "Momentum/AI soft (AI 33.1%, Nifty OK) \u2014 SL raised \u20b9905.5->\u20b9909.7",
     "audited_on": "2026-12-12"
   },
   "HEGRAPHITE": {
     "verdict": "HOLD",
-    "reason": "Thesis intact | P&L +0.7% | Margins: N/A | AI 50.7%",
+    "reason": "Thesis intact | P&L +0.7% | Margins: N/A | AI 50.4%",
     "audited_on": "2026-12-12"
   }
 }
