@@ -6,27 +6,6 @@
     "armed": true,
     "t1_done": true
   },
-  "VARMORA": {
-    "entry_date": "",
-    "entry_price": 132.5,
-    "peak_pct": 2.23,
-    "armed": false,
-    "t1_done": false
-  },
-  "HDFIRE": {
-    "entry_date": "",
-    "entry_price": 319.05,
-    "peak_pct": 2.74,
-    "armed": false,
-    "t1_done": false
-  },
-  "TEMPSENS": {
-    "entry_date": "",
-    "entry_price": 537.35,
-    "peak_pct": 7.73,
-    "armed": false,
-    "t1_done": false
-  },
   "PARASHLTH": {
     "entry_date": "",
     "entry_price": 928.66,
